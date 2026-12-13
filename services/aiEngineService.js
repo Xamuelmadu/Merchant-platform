@@ -1,5 +1,5 @@
-const axios = require("axios")
 
+const axios = require("axios")
 
 /*
 --------------------------------
@@ -10,118 +10,92 @@ The merchant platform is the trusted
 gateway between commerce channels and
 the AI Commerce Engine.
 
-The engine URL is configured through:
+Required environment variables:
 
 AI_ENGINE_URL
+AI_ENGINE_SECRET
 
-Example:
-
-AI_ENGINE_URL=https://your-engine.up.railway.app
+The merchant platform supplies the
+trusted session ID and entitlement.
+The customer/client must never supply
+or override these values.
 --------------------------------
 */
 
-
 async function sendConversationToEngine({
-
   store,
-
   channel,
-
   customer,
-
-  message
-
+  message,
+  session_id,
+  ai_entitlement
 }) {
-
   if (!store) {
-    throw new Error(
-      "Store is required"
-    )
+    throw new Error("Store is required")
   }
-
 
   if (!channel) {
-    throw new Error(
-      "Channel is required"
-    )
+    throw new Error("Channel is required")
   }
-
 
   if (!customer?.external_id) {
-    throw new Error(
-      "Customer external_id is required"
-    )
+    throw new Error("Customer external_id is required")
   }
-
 
   if (!message?.trim()) {
-    throw new Error(
-      "Message is required"
-    )
+    throw new Error("Message is required")
   }
 
+  if (!session_id) {
+    throw new Error("AI conversation session ID is required")
+  }
 
-  const engineUrl =
-    process.env.AI_ENGINE_URL
+  if (
+    !ai_entitlement ||
+    !["free", "trial", "paid"].includes(ai_entitlement.type)
+  ) {
+    throw new Error("A valid AI entitlement is required")
+  }
 
+  const engineUrl = process.env.AI_ENGINE_URL
+  const engineSecret = process.env.AI_ENGINE_SECRET
 
   if (!engineUrl) {
-
-    throw new Error(
-      "AI_ENGINE_URL is not configured"
-    )
-
+    throw new Error("AI_ENGINE_URL is not configured")
   }
 
+  if (!engineSecret) {
+    throw new Error("AI_ENGINE_SECRET is not configured")
+  }
 
-  const response =
-    await axios.post(
+  const normalizedEngineUrl = engineUrl.replace(/\/+$/, "")
 
-      `${engineUrl}/conversation`,
+  const response = await axios.post(
+    `${normalizedEngineUrl}/conversation`,
+    {
+      store,
+      channel,
+      customer,
+      message: message.trim(),
 
-      {
+      // Trusted session reservation from the merchant platform.
+      session_id,
 
-        store,
-
-        channel,
-
-        customer,
-
-        message:
-          message.trim()
-
-      },
-
-      {
-
-        timeout: 30000,
-
-        headers: {
-
-          "Content-Type":
-            "application/json",
-
-          ...(process.env.AI_ENGINE_SECRET
-            ? {
-                "x-ai-engine-secret":
-                  process.env.AI_ENGINE_SECRET
-              }
-            : {})
-
-        }
-
+      // Trusted entitlement resolved by the merchant platform.
+      ai_entitlement
+    },
+    {
+      timeout: 30000,
+      headers: {
+        "Content-Type": "application/json",
+        "x-ai-engine-secret": engineSecret
       }
-
-    )
-
+    }
+  )
 
   return response.data
-
 }
 
-
 module.exports = {
-
   sendConversationToEngine
-
 }

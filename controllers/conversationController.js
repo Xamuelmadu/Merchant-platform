@@ -1,3 +1,4 @@
+
 const Store = require("../models/store")
 
 const {
@@ -5,8 +6,8 @@ const {
 } = require("../services/aiEngineService")
 
 const {
-  reserveConversationCredit
-} = require("../services/aiEntitlementService")
+  reserveAIConversationSession
+} = require("../services/aiConversationSessionService")
 
 const SUPPORTED_CHANNELS = [
   "shopify",
@@ -14,24 +15,16 @@ const SUPPORTED_CHANNELS = [
   "custom"
 ]
 
-
 /*
 ================================
 CONVERSATION ERROR HANDLER
 ================================
 */
 
-function handleConversationError(
-  res,
-  error,
-  logLabel
-) {
-  console.error(
-    logLabel,
-    error.message
-  )
+function handleConversationError(res, error, logLabel) {
+  console.error(logLabel, error.message)
 
-  // Preserve entitlement and application errors.
+  // Entitlement, reservation and application errors.
   if (error.status) {
     return res.status(error.status).json({
       success: false,
@@ -40,16 +33,18 @@ function handleConversationError(
     })
   }
 
-  // Preserve AI engine HTTP errors.
-  const engineStatus =
-    error.response?.status
+  // Preserve AI Engine HTTP errors and their error codes.
+  const engineStatus = error.response?.status
 
   if (engineStatus) {
     return res.status(engineStatus).json({
       success: false,
       error:
         error.response?.data?.error ||
-        "AI engine request failed"
+        "AI engine request failed",
+      ...(error.response?.data?.code
+        ? { code: error.response.data.code }
+        : {})
     })
   }
 
@@ -59,6 +54,70 @@ function handleConversationError(
   })
 }
 
+/*
+================================
+PROCESS CONVERSATION
+================================
+
+Shared implementation for authenticated
+merchant and storefront customer requests.
+
+The merchant platform is responsible for
+resolving entitlement and reserving sessions.
+================================
+*/
+
+async function processConversation({
+  store,
+  channel,
+  customer,
+  message
+}) {
+  const customerExternalId = String(customer.external_id)
+
+  // Reserve or reuse the customer's active session.
+  const reservation = await reserveAIConversationSession({
+    store,
+    channel,
+    customerExternalId
+  })
+
+  // Send trusted session and entitlement information
+  // to the AI Engine.
+  const result = await sendConversationToEngine({
+    store: store.toObject(),
+
+    channel,
+
+    customer: {
+      external_id: customerExternalId,
+      name: customer.name || null,
+      email: customer.email || null,
+      phone: customer.phone || null
+    },
+
+    message: message.trim(),
+
+    session_id: reservation.session_id,
+
+    ai_entitlement: reservation.entitlement
+  })
+
+  return {
+    ...result,
+
+    // Return the trusted session ID to the caller.
+    session_id: reservation.session_id,
+
+    // Include usage information when a new Free session
+    // consumes a monthly conversation allowance.
+    ...(reservation.usage
+      ? {
+          ai_usage: reservation.usage
+        }
+      : {})
+  }
+}
 
 /*
 ================================
@@ -180,35 +239,15 @@ async function handleConversation(req, res) {
 
     /*
     --------------------------------
-    SUBSCRIPTION ENTITLEMENT
-    --------------------------------
-
-    Active paid subscription for this
-    store OR active registration trial.
+    SESSION RESERVATION + AI REQUEST
     --------------------------------
     */
 
-    await reserveConversationCredit(store)
-
-    /*
-    --------------------------------
-    SEND TO ENGINE
-    --------------------------------
-    */
-
-    const result = await sendConversationToEngine({
-      store: store.toObject(),
-
+    const result = await processConversation({
+      store,
       channel,
-
-      customer: {
-        external_id: String(customer.external_id),
-        name: customer.name || null,
-        email: customer.email || null,
-        phone: customer.phone || null
-      },
-
-      message: message.trim()
+      customer,
+      message
     })
 
     /*
@@ -230,7 +269,6 @@ async function handleConversation(req, res) {
     )
   }
 }
-
 
 /*
 ================================
@@ -354,31 +392,15 @@ async function handleCustomerConversation(req, res) {
 
     /*
     --------------------------------
-    SUBSCRIPTION ENTITLEMENT
+    SESSION RESERVATION + AI REQUEST
     --------------------------------
     */
 
-    await reserveConversationCredit(store)
-
-    /*
-    --------------------------------
-    SEND TO ENGINE
-    --------------------------------
-    */
-
-    const result = await sendConversationToEngine({
-      store: store.toObject(),
-
+    const result = await processConversation({
+      store,
       channel,
-
-      customer: {
-        external_id: String(customer.external_id),
-        name: customer.name || null,
-        email: customer.email || null,
-        phone: customer.phone || null
-      },
-
-      message: message.trim()
+      customer,
+      message
     })
 
     /*
@@ -400,7 +422,6 @@ async function handleCustomerConversation(req, res) {
     )
   }
 }
-
 
 /*
 ================================
