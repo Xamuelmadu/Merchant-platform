@@ -64,6 +64,11 @@ const webhookRoutes =
   require("./routes/webhookRoutes")
 
 const {
+  shopifyWebhook,
+  downloadShopifyCustomerData
+} = require("./controllers/shopifyWebhookController");
+
+const {
   woocommerceWebhook
 } =
   require("./controllers/webhookController")
@@ -296,17 +301,20 @@ calculated against the original body.
 */
 
 app.use(
-
   "/webhooks/shopify",
+  express.raw({ type: "application/json" })
+);
 
-  express.raw({
+// Shopify webhook receiver
+app.post("/webhooks/shopify", shopifyWebhook);
 
-    type:
-      "application/json"
+app.get(
+  "/privacy/shopify/customer-data/:token",
+  downloadShopifyCustomerData
+);
 
-  })
-
-)
+// Existing JSON parser
+app.use(express.json());
 
 
 /*
