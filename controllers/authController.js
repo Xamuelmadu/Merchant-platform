@@ -1505,126 +1505,49 @@ async function identifyShopifyUser(
     */
 
     if (user) {
+      const existingShopifyStore = await Store.findOne({
+        merchant_id: user._id,
+        platform: "shopify",
+      });
 
-      /*
-      --------------------------------
-      CHECK EXISTING SHOPIFY STORE
-      --------------------------------
-      */
-
-      const existingShopifyStore =
-        await Store.findOne({
-
-          merchant_id:
-            user._id,
-
-          platform:
-            "shopify"
-
-        })
-
-
-      /*
-      --------------------------------
-      EXISTING SHOPIFY STORE
-      --------------------------------
-      */
-
-      if (existingShopifyStore) {
-
-        /*
-        If the Shopify domain is
-        different, don't silently
-        replace the connection.
-        */
-
-        if (
-          existingShopifyStore.shopify?.shop_domain &&
-          existingShopifyStore.shopify.shop_domain !==
-            normalizedDomain
-        ) {
-
-          return res.status(409).json({
-
-            success:
-              false,
-
-            error:
-              "This Guava account already has a Shopify store"
-
-          })
-
-        }
-
-
-        store =
-          existingShopifyStore
-
-      } else {
-
-        /*
-        --------------------------------
-        CREATE SHOPIFY STORE
-        --------------------------------
-        */
-
-        store =
-          await Store.create({
-
-            merchant_id:
-              user._id,
-
-            store_name:
-              shop_name ||
-              normalizedDomain,
-
-            industry:
-              "ecommerce",
-
-            currency:
-              normalizedCurrency,
-
-            platform:
-              "shopify",
-
-            platform_connected:
-              true,
-
-            platform_connection_status:
-              "connected",
-
-            shopify: {
-
-              shop_id:
-                String(shop_id),
-
-              shop_domain:
-                normalizedDomain,
-
-              connected:
-                true
-
-            }
-
-          })
-
+      if (
+        existingShopifyStore &&
+        existingShopifyStore.shopify?.shop_domain &&
+        existingShopifyStore.shopify.shop_domain !== normalizedDomain
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: "This Guava account already has a Shopify store",
+        });
       }
 
+      // Email matching alone is not proof of account ownership.
+      // Require a fresh sign-in OTP before linking this installation.
+      const pendingInstallationToken =
+        await createShopifyPendingInstallation({
+          shop_id: String(shop_id),
+          shop_domain: normalizedDomain,
+          shop_name: shop_name || "",
+          shop_email: normalizedEmail,
+          currency: normalizedCurrency,
+        });
 
-      /*
-      --------------------------------
-      CREATE SESSION
-      --------------------------------
-      */
-
-      return createSessionAndRespond(
-  res,
-  user,
-  store._id
-)
-
+      return res.json({
+        success: true,
+        authenticated: false,
+        existing_user: true,
+        requires_email_verification: true,
+        requires_account_creation: false,
+        pending_installation_token: pendingInstallationToken,
+        shopify_identity: {
+          shop_id: String(shop_id),
+          shop_domain: normalizedDomain,
+          shop_name: shop_name || "",
+          shop_email: normalizedEmail,
+          currency: normalizedCurrency,
+        },
+      });
     }
-
 
     /*
     =================================
@@ -2672,10 +2595,10 @@ async function verifyOtp(
     --------------------------------
     */
     if (shopifyPendingToken) {
-      if (purpose !== "signup") {
+      if (!["signup", "signin"].includes(purpose)) {
         return res.status(400).json({
           success: false,
-          error: "Shopify installation can only be linked during signup.",
+          error: "Invalid Shopify verification purpose.",
         });
       }
 
@@ -2690,6 +2613,13 @@ async function verifyOtp(
         return res.status(400).json({
           success: false,
           error: "This Shopify registration link has expired or has already been used. Restart Shopify signup.",
+        });
+      }
+
+      if (normalizeEmail(pendingShopifyInstallation.shop_email) !== email) {
+        return res.status(403).json({
+          success: false,
+          error: "The verification email does not match this Shopify installation.",
         });
       }
 
@@ -2977,20 +2907,6 @@ if (
     =================================
     */
 
-      if (newlyRegistered && req.body.marketing_consent === true) {
-        try {
-          await enrollMarketingSubscriber({
-            email: user.email,
-            name: user.name,
-            source: pendingShopifyInstallation
-              ? "shopify-registration"
-              : "merchant-registration",
-          });
-        } catch (marketingError) {
-          console.error("[Marketing] Registration enrolment failed:", marketingError.message);
-        }
-      }
-
     if (
       purpose === "signin"
     ) {
@@ -3043,6 +2959,88 @@ if (
 
       }
 
+      if (pendingShopifyInstallation) {
+        let consumedInstallation = null;
+
+        try {
+          consumedInstallation =
+            await ShopifyPendingInstallation.findOneAndUpdate(
+              {
+                _id: pendingShopifyInstallation._id,
+                token_hash: hashShopifyPendingToken(shopifyPendingToken),
+                used_at: null,
+                expires_at: { $gt: new Date() },
+              },
+              { $set: { used_at: new Date() } },
+              { new: true }
+            );
+
+          if (!consumedInstallation) {
+            return res.status(409).json({
+              success: false,
+              error: "This Shopify registration link has already been used or expired. Restart Shopify signup.",
+            });
+          }
+
+          // Recheck immediately before creating the store.
+          const existingShopifyStore = await Store.findOne({
+            platform: "shopify",
+            $or: [
+              { "shopify.shop_id": consumedInstallation.shop_id },
+              { "shopify.shop_domain": consumedInstallation.shop_domain },
+            ],
+          });
+
+          if (existingShopifyStore) {
+            return res.status(409).json({
+              success: false,
+              error: "This Shopify store is already registered.",
+            });
+          }
+
+          const store = await Store.create({
+            merchant_id: user._id,
+            store_name:
+              consumedInstallation.shop_name ||
+              consumedInstallation.shop_domain,
+            industry: "ecommerce",
+            currency: consumedInstallation.currency,
+            platform: "shopify",
+            platform_connected: false,
+            platform_connection_status: "connecting",
+            shopify: {
+              shop_id: consumedInstallation.shop_id,
+              shop_domain: consumedInstallation.shop_domain,
+              connected: false,
+            },
+          });
+
+          preferredStoreId = store._id;
+        } catch (shopifySigninError) {
+          console.error("Shopify sign-in linking failed:", shopifySigninError);
+
+          // Restore the one-time token so the merchant can retry.
+          if (consumedInstallation) {
+            try {
+              await ShopifyPendingInstallation.updateOne(
+                {
+                  _id: consumedInstallation._id,
+                  token_hash: hashShopifyPendingToken(shopifyPendingToken),
+                  used_at: { $ne: null },
+                },
+                { $set: { used_at: null } }
+              );
+            } catch (restoreError) {
+              console.error("Shopify pending token restoration failed:", restoreError);
+            }
+          }
+
+          return res.status(500).json({
+            success: false,
+            error: "Shopify connection could not be completed. Please retry.",
+          });
+        }
+      }
     }
 
 
