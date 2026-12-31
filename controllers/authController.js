@@ -869,6 +869,132 @@ function requirePlatformRequest(
 
 }
 
+/*
+================================
+SHOPIFY STORE REAUTHENTICATION
+================================
+
+POST /api/auth/shopify/reauthenticate
+
+The Shopify app calls this endpoint
+after successful Guava OTP verification.
+
+The access token identifies the Guava
+merchant. Shopify store ownership is
+verified independently against MongoDB.
+
+The platform key authenticates the
+calling Shopify app.
+================================
+*/
+
+async function reauthenticateShopifyStore(req, res) {
+  try {
+    // 1. Authenticate the internal Shopify app.
+    if (!requirePlatformRequest(req, res)) {
+      return;
+    }
+
+    const {
+      access_token,
+      shop_id,
+      shop_domain,
+    } = req.body || {};
+
+    // 2. Validate required fields.
+    if (
+      typeof access_token !== "string" ||
+      !access_token.trim() ||
+      !shop_id ||
+      !shop_domain
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "Access token and Shopify store identity are required.",
+      });
+    }
+
+    const normalizedDomain =
+      normalizeShopifyDomain(shop_domain);
+
+    if (!normalizedDomain) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid Shopify store domain.",
+      });
+    }
+
+    // 3. Verify the Guava access token.
+    let decoded;
+
+    try {
+      decoded = jwt.verify(
+        access_token.trim(),
+        process.env.JWT_SECRET
+      );
+    } catch {
+      return res.status(401).json({
+        success: false,
+        error: "Invalid or expired Guava access token.",
+      });
+    }
+
+    if (!decoded?.id) {
+      return res.status(401).json({
+        success: false,
+        error: "The Guava access token does not contain a valid merchant identity.",
+      });
+    }
+
+    // 4. Load the authenticated Guava merchant.
+    const user = await User.findById(decoded.id);
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: "Guava merchant account could not be found.",
+      });
+    }
+
+    // 5. Verify ownership of this exact Shopify store.
+    const store = await Store.findOne({
+      merchant_id: user._id,
+      platform: "shopify",
+      "shopify.shop_id": String(shop_id),
+      "shopify.shop_domain": normalizedDomain,
+    });
+
+    if (!store) {
+      return res.status(403).json({
+        success: false,
+        error: "This Guava account does not own the authenticated Shopify store.",
+      });
+    }
+
+    // 6. Ownership verified. The Shopify app can now
+    // safely clear its persistent reauthentication flag.
+    return res.json({
+      success: true,
+      authenticated: true,
+      ownership_verified: true,
+      user_id: String(user._id),
+      store_id: String(store._id),
+      shop_id: String(shop_id),
+      shop_domain: normalizedDomain,
+    });
+
+  } catch (error) {
+    console.error(
+      "Shopify store reauthentication failed:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      error: "Unable to verify Shopify store ownership.",
+    });
+  }
+}
 
 /*
 ================================
@@ -3352,6 +3478,8 @@ module.exports = {
   identifyShopifyUser,
 
   createShopifyConnectionIntent,
+
+  reauthenticateShopifyStore,
 
   refreshToken,
 

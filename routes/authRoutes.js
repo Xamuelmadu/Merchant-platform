@@ -13,10 +13,12 @@ const {
   // Shopify identity and connection
   identifyShopifyUser,
   createShopifyConnectionIntent,
+  reauthenticateShopifyStore,
 
   // Shopify login handoff
   createShopifyLoginHandoff,
   redeemShopifyLoginHandoff,
+
 
   createWooCommerceHandoff,
   redeemWooCommerceHandoff,
@@ -81,6 +83,31 @@ and store association.
 router.post(
   "/shopify/identify",
   identifyShopifyUser
+);
+
+/*
+================================
+SHOPIFY STORE REAUTHENTICATION
+================================
+
+Called by the trusted Shopify app after
+the merchant successfully verifies their
+Guava email OTP.
+
+The backend verifies:
+- The internal platform key.
+- The Guava access token.
+- The authenticated Guava user.
+- Ownership of the exact Shopify store.
+
+The browser cannot directly invoke this
+endpoint without the platform key.
+================================
+*/
+
+router.post(
+  "/shopify/reauthenticate",
+  reauthenticateShopifyStore
 );
 
 /*
